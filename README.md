@@ -91,7 +91,14 @@ avdmanager create avd -n Pixel_7_API_36 -k "system-images;android-36;google_apis
 
 Alternatively, create an AVD using Android Studio's Device Manager.
 
-### 3. KVM Hardware Acceleration (Linux)
+### 3. Physical Keyboard Input
+To type in the emulator using your laptop's physical keyboard, ensure `hw.keyboard=yes` in your AVD's `config.ini` (located at `~/.android/avd/<your_avd_name>.avd/config.ini`):
+
+```ini
+hw.keyboard=yes
+```
+
+### 4. KVM Hardware Acceleration (Linux)
 To ensure optimal performance, enable KVM hardware acceleration:
 
 ```bash
@@ -102,7 +109,7 @@ kvm-ok
 sudo usermod -aG kvm $USER
 ```
 
-### 4. Nerd Fonts
+### 5. Nerd Fonts
 Use a [Nerd Font](https://www.nerdfonts.com/) in your terminal emulator (e.g., Kitty, Alacritty, WezTerm) for proper icon rendering.
 
 ---
