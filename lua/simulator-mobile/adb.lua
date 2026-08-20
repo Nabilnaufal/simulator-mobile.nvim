@@ -1,0 +1,273 @@
+local sdk = require("simulator-mobile.sdk")
+
+local M = {}
+
+-- Internal: poll until emulator is fully booted, then callback silently
+local function poll_boot_complete(adb_bin, serial, on_ready, attempt)
+	attempt = attempt or 1
+	local max_attempts = 60 -- ~60 seconds max wait
+
+	if attempt > max_attempts then
+		if on_ready then on_ready() end
+		return
+	end
+
+	vim.system({ adb_bin, "-s", serial, "shell", "getprop", "sys.boot_completed" }, { text = true }, function(obj)
+		local val = obj.stdout and vim.trim(obj.stdout) or ""
+		if val == "1" then
+			if on_ready then on_ready() end
+		else
+			vim.defer_fn(function()
+				poll_boot_complete(adb_bin, serial, on_ready, attempt + 1)
+			end, 1000)
+		end
+	end)
+end
+
+-- Internal: wait for the emulator serial to appear in `adb devices`, then poll boot
+local function wait_for_device(adb_bin, on_ready, attempt)
+	attempt = attempt or 1
+	local max_attempts = 30 -- ~30 seconds to detect device
+
+	if attempt > max_attempts then
+		if on_ready then on_ready() end
+		return
+	end
+
+	vim.system({ adb_bin, "devices" }, { text = true }, function(obj)
+		local serial = nil
+		if obj.stdout then
+			for line in obj.stdout:gmatch("[^\r\n]+") do
+				local s, state = line:match("^(emulator%-(%d+))%s+device")
+				if s and state then
+					serial = s
+					break
+				end
+			end
+		end
+
+		if serial then
+			poll_boot_complete(adb_bin, serial, on_ready)
+		else
+			vim.defer_fn(function()
+				wait_for_device(adb_bin, on_ready, attempt + 1)
+			end, 1000)
+		end
+	end)
+end
+
+---Start an AVD in background (quick boot, like VSCode)
+---@param avd_name string
+---@param callback? function(success: boolean, msg: string)
+function M.start_emulator(avd_name, callback)
+	local emu_bin = sdk.get_emulator_bin()
+	local adb_bin = sdk.get_adb_bin()
+	if not avd_name or avd_name == "" then
+		if callback then callback(false, "No AVD name provided") end
+		return
+	end
+
+	-- Check if emulator instance is already running to prevent lock hangs
+	local running = sdk.get_running_emulators()
+	for serial, info in pairs(running) do
+		if info.avd_name == avd_name or info.avd_name == "" then
+			if callback then callback(true, "Already running") end
+			return
+		end
+	end
+
+	-- Clean launch with no background snapshot overhead (maximum smoothness like Cold Boot)
+	local cmd = {
+		emu_bin,
+		"-avd", avd_name,
+		"-memory", "6144",      -- 6GB RAM
+		"-cores", "6",          -- 6 CPU Cores
+		"-no-snapshot-load",    -- Don't load snapshot
+		"-no-snapshot-save",    -- Don't save snapshot (disables background snapshot process for max performance)
+		"-no-boot-anim",        -- Skip boot animation
+		"-gpu", "host",         -- Use host GPU directly (AMD Radeon)
+	}
+
+	local stderr_lines = {}
+	local job_id = vim.fn.jobstart(cmd, {
+		detach = true,
+		on_stderr = function(_, data)
+			if data then
+				for _, line in ipairs(data) do
+					if line ~= "" then
+						table.insert(stderr_lines, line)
+					end
+				end
+			end
+		end,
+		on_exit = function(_, code)
+			if code ~= 0 and #stderr_lines > 0 then
+				vim.schedule(function()
+					vim.notify("Emulator exited with code " .. code, vim.log.levels.ERROR, { title = "Mobile Simulator" })
+				end)
+			end
+		end,
+	})
+
+	if job_id <= 0 then
+		vim.notify("Failed to launch emulator process", vim.log.levels.ERROR, { title = "Mobile Simulator" })
+		if callback then callback(false, "Failed to launch emulator process") end
+		return
+	end
+
+	-- Auto-detect when emulator is booted, then callback
+	wait_for_device(adb_bin, function()
+		if callback then callback(true, "Emulator booted") end
+	end)
+end
+
+---Cold boot an AVD in background (wipes snapshot data)
+---@param avd_name string
+---@param callback? function(success: boolean, msg: string)
+function M.cold_boot(avd_name, callback)
+	local emu_bin = sdk.get_emulator_bin()
+	local adb_bin = sdk.get_adb_bin()
+	if not avd_name or avd_name == "" then
+		if callback then callback(false, "No AVD name provided") end
+		return
+	end
+
+	vim.notify("❄ Cold Boot: " .. avd_name .. " (wiping snapshot)", vim.log.levels.INFO, { title = "Mobile Simulator" })
+
+	local cmd = {
+		emu_bin,
+		"-avd", avd_name,
+		"-memory", "6144",      -- 6GB RAM
+		"-cores", "6",          -- 6 CPU Cores
+		"-no-snapshot-load",    -- Force cold boot
+		"-no-snapshot-save",    -- Don't save snapshot on exit (clean state)
+		"-no-boot-anim",        -- Skip boot animation
+		"-gpu", "host",         -- Use host GPU directly
+	}
+
+	local job_id = vim.fn.jobstart(cmd, {
+		detach = true,
+		on_exit = function(_, code)
+			if code ~= 0 then
+				vim.schedule(function()
+					vim.notify("❌ Cold boot emulator exited with code " .. code, vim.log.levels.ERROR, { title = "Mobile Simulator" })
+				end)
+			end
+		end,
+	})
+
+	if job_id <= 0 then
+		vim.notify("❌ Failed to launch cold boot process", vim.log.levels.ERROR, { title = "Mobile Simulator" })
+		if callback then callback(false, "Failed to launch") end
+		return
+	end
+
+	wait_for_device(adb_bin, function()
+		if callback then callback(true, "Cold boot complete") end
+	end)
+end
+
+---Stop running emulator by serial or AVD name
+---@param serial? string
+---@param callback? function()
+function M.stop_emulator(serial, callback)
+	local adb_bin = sdk.get_adb_bin()
+
+	if not serial or serial == "" then
+		local running = sdk.get_running_emulators()
+		local first = next(running)
+		if first then
+			serial = first
+		else
+			vim.notify("No running emulator found to stop.", vim.log.levels.WARN, { title = "Mobile Simulator" })
+			if callback then callback() end
+			return
+		end
+	end
+
+	vim.notify("⏹ Stopping emulator " .. serial .. "...", vim.log.levels.INFO, { title = "Mobile Simulator" })
+
+	vim.system({ adb_bin, "-s", serial, "emu", "kill" }, {}, function(obj)
+		vim.schedule(function()
+			if obj.code == 0 then
+				vim.notify("✅ Emulator stopped (" .. serial .. ")", vim.log.levels.INFO, { title = "Mobile Simulator" })
+			else
+				-- Fallback: force kill via pkill
+				vim.system({ "pkill", "-f", "qemu-system.*" .. (serial:match("%d+$") or "") }, {}, function()
+					vim.schedule(function()
+						vim.notify("✅ Emulator force-stopped (" .. serial .. ")", vim.log.levels.INFO, { title = "Mobile Simulator" })
+					end)
+				end)
+			end
+			if callback then callback() end
+		end)
+	end)
+end
+
+---Send Key event to running emulator (Home=3, Back=4, AppSwitch=187, VolUp=24, VolDown=25, Power=26)
+---@param keycode integer
+---@param serial? string
+function M.send_keyevent(keycode, serial)
+	local adb_bin = sdk.get_adb_bin()
+	local cmd = { adb_bin }
+	if serial and serial ~= "" then
+		table.insert(cmd, "-s")
+		table.insert(cmd, serial)
+	end
+	table.insert(cmd, "shell")
+	table.insert(cmd, "input")
+	table.insert(cmd, "keyevent")
+	table.insert(cmd, tostring(keycode))
+
+	vim.system(cmd, {}, function(obj)
+		if obj.code ~= 0 then
+			vim.schedule(function()
+				vim.notify("ADB keyevent failed: " .. (obj.stderr or ""), vim.log.levels.WARN, { title = "Mobile Simulator" })
+			end)
+		end
+	end)
+end
+
+---Take screenshot of running emulator
+---@param serial? string
+function M.take_screenshot(serial)
+	local adb_bin = sdk.get_adb_bin()
+	local timestamp = os.date("%Y%m%d_%H%M%S")
+	local pictures_dir = vim.fn.expand("~/Pictures")
+	vim.fn.mkdir(pictures_dir, "p")
+	local filepath = pictures_dir .. "/emulator_screenshot_" .. timestamp .. ".png"
+
+	local cmd = { adb_bin }
+	if serial and serial ~= "" then
+		table.insert(cmd, "-s")
+		table.insert(cmd, serial)
+	end
+	table.insert(cmd, "exec-out")
+	table.insert(cmd, "screencap")
+	table.insert(cmd, "-p")
+
+	vim.notify("📷 Taking screenshot...", vim.log.levels.INFO, { title = "Mobile Simulator" })
+
+	local file = io.open(filepath, "wb")
+	if not file then
+		vim.notify("Cannot open file for writing: " .. filepath, vim.log.levels.ERROR, { title = "Mobile Simulator" })
+		return
+	end
+
+	vim.system(cmd, { text = false }, function(obj)
+		if obj.stdout then
+			file:write(obj.stdout)
+		end
+		file:close()
+
+		vim.schedule(function()
+			if obj.code == 0 then
+				vim.notify("📸 Screenshot saved to: " .. filepath, vim.log.levels.INFO, { title = "Mobile Simulator" })
+			else
+				vim.notify("Failed to take screenshot: " .. (obj.stderr or ""), vim.log.levels.ERROR, { title = "Mobile Simulator" })
+			end
+		end)
+	end)
+end
+
+return M
