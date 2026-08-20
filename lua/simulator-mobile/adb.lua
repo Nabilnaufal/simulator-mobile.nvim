@@ -56,15 +56,42 @@ local function wait_for_device(adb_bin, on_ready, attempt)
 	end)
 end
 
--- Internal: align emulator window coordinates in emulator-user.ini to current active monitor
+-- Internal: align emulator window coordinates in emulator-user.ini to exact mouse cursor or active monitor position
 local function sync_emulator_window_position(avd_name)
 	local home = vim.fn.expand("~")
 	local ini_path = string.format("%s/.android/avd/%s.avd/emulator-user.ini", home, avd_name)
 
 	local target_x, target_y = 100, 100
+	local detected = false
 
-	-- Detect active monitor in Hyprland
+	-- 1. Try exact mouse cursor position via hyprctl cursorpos (Hyprland)
 	if vim.fn.executable("hyprctl") == 1 then
+		local obj = vim.system({ "hyprctl", "cursorpos" }, { text = true }):wait()
+		if obj.code == 0 and obj.stdout then
+			local cx, cy = obj.stdout:match("(%d+)%s*,%s*(%d+)")
+			if cx and cy then
+				target_x = math.max(0, tonumber(cx) - 100)
+				target_y = math.max(0, tonumber(cy) - 100)
+				detected = true
+			end
+		end
+	end
+
+	-- 2. Fallback to xdotool cursor position (X11)
+	if not detected and vim.fn.executable("xdotool") == 1 then
+		local obj = vim.system({ "xdotool", "getmouselocation" }, { text = true }):wait()
+		if obj.code == 0 and obj.stdout then
+			local cx, cy = obj.stdout:match("x:(%d+)%s+y:(%d+)")
+			if cx and cy then
+				target_x = math.max(0, tonumber(cx) - 100)
+				target_y = math.max(0, tonumber(cy) - 100)
+				detected = true
+			end
+		end
+	end
+
+	-- 3. Fallback to focused monitor in Hyprland
+	if not detected and vim.fn.executable("hyprctl") == 1 then
 		local obj = vim.system({ "hyprctl", "monitors", "-j" }, { text = true }):wait()
 		if obj.code == 0 and obj.stdout then
 			local ok, json = pcall(vim.json.decode, obj.stdout)
