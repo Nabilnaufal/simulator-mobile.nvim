@@ -56,48 +56,30 @@ local function wait_for_device(adb_bin, on_ready, attempt)
 	end)
 end
 
--- Internal: align emulator window coordinates in emulator-user.ini to exact mouse cursor or active monitor position
+-- Internal: align emulator window coordinates in emulator-user.ini to current active workspace's monitor
 local function sync_emulator_window_position(avd_name)
 	local home = vim.fn.expand("~")
 	local ini_path = string.format("%s/.android/avd/%s.avd/emulator-user.ini", home, avd_name)
 
 	local target_x, target_y = 100, 100
-	local detected = false
 
-	-- 1. Try exact mouse cursor position via hyprctl cursorpos (Hyprland)
+	-- Detect active workspace monitor in Hyprland
 	if vim.fn.executable("hyprctl") == 1 then
-		local obj = vim.system({ "hyprctl", "cursorpos" }, { text = true }):wait()
-		if obj.code == 0 and obj.stdout then
-			local cx, cy = obj.stdout:match("(%d+)%s*,%s*(%d+)")
-			if cx and cy then
-				target_x = math.max(0, tonumber(cx) - 100)
-				target_y = math.max(0, tonumber(cy) - 100)
-				detected = true
+		local active_mon_name = nil
+		local ws_obj = vim.system({ "hyprctl", "activeworkspace", "-j" }, { text = true }):wait()
+		if ws_obj.code == 0 and ws_obj.stdout then
+			local ok, ws_json = pcall(vim.json.decode, ws_obj.stdout)
+			if ok and ws_json and ws_json.monitor then
+				active_mon_name = ws_json.monitor
 			end
 		end
-	end
 
-	-- 2. Fallback to xdotool cursor position (X11)
-	if not detected and vim.fn.executable("xdotool") == 1 then
-		local obj = vim.system({ "xdotool", "getmouselocation" }, { text = true }):wait()
-		if obj.code == 0 and obj.stdout then
-			local cx, cy = obj.stdout:match("x:(%d+)%s+y:(%d+)")
-			if cx and cy then
-				target_x = math.max(0, tonumber(cx) - 100)
-				target_y = math.max(0, tonumber(cy) - 100)
-				detected = true
-			end
-		end
-	end
-
-	-- 3. Fallback to focused monitor in Hyprland
-	if not detected and vim.fn.executable("hyprctl") == 1 then
-		local obj = vim.system({ "hyprctl", "monitors", "-j" }, { text = true }):wait()
-		if obj.code == 0 and obj.stdout then
-			local ok, json = pcall(vim.json.decode, obj.stdout)
-			if ok and type(json) == "table" then
-				for _, mon in ipairs(json) do
-					if mon.focused then
+		local mon_obj = vim.system({ "hyprctl", "monitors", "-j" }, { text = true }):wait()
+		if mon_obj.code == 0 and mon_obj.stdout then
+			local ok, mon_json = pcall(vim.json.decode, mon_obj.stdout)
+			if ok and type(mon_json) == "table" then
+				for _, mon in ipairs(mon_json) do
+					if (active_mon_name and mon.name == active_mon_name) or mon.focused then
 						target_x = (mon.x or 0) + 100
 						target_y = (mon.y or 0) + 100
 						break
