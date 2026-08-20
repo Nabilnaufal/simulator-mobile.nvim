@@ -56,6 +56,77 @@ local function wait_for_device(adb_bin, on_ready, attempt)
 	end)
 end
 
+-- Internal: align emulator window coordinates in emulator-user.ini to current active monitor
+local function sync_emulator_window_position(avd_name)
+	local home = vim.fn.expand("~")
+	local ini_path = string.format("%s/.android/avd/%s.avd/emulator-user.ini", home, avd_name)
+
+	local target_x, target_y = 100, 100
+
+	-- Detect active monitor in Hyprland
+	if vim.fn.executable("hyprctl") == 1 then
+		local obj = vim.system({ "hyprctl", "monitors", "-j" }, { text = true }):wait()
+		if obj.code == 0 and obj.stdout then
+			local ok, json = pcall(vim.json.decode, obj.stdout)
+			if ok and type(json) == "table" then
+				for _, mon in ipairs(json) do
+					if mon.focused then
+						target_x = (mon.x or 0) + 100
+						target_y = (mon.y or 0) + 100
+						break
+					end
+				end
+			end
+		end
+	end
+
+	-- Update emulator-user.ini
+	local lines = {}
+	local f = io.open(ini_path, "r")
+	if f then
+		for line in f:lines() do
+			if not line:match("^window%.x%s*=") and not line:match("^window%.y%s*=") then
+				table.insert(lines, line)
+			end
+		end
+		f:close()
+	end
+
+	table.insert(lines, string.format("window.x = %d", target_x))
+	table.insert(lines, string.format("window.y = %d", target_y))
+
+	local out = io.open(ini_path, "w")
+	if out then
+		out:write(table.concat(lines, "\n") .. "\n")
+		out:close()
+	end
+end
+
+-- Internal: move spawned window to current active workspace (Hyprland / WM helper)
+local function focus_window_on_active_workspace(attempt)
+	attempt = attempt or 1
+	if attempt > 8 then return end
+
+	if vim.fn.executable("hyprctl") == 1 then
+		vim.system({ "hyprctl", "activeworkspace", "-j" }, { text = true }, function(obj)
+			if obj.code == 0 and obj.stdout then
+				local ok, json = pcall(vim.json.decode, obj.stdout)
+				if ok and json and json.id then
+					local ws_id = tostring(json.id)
+					vim.system({ "hyprctl", "dispatch", "movetoworkspacesilent", ws_id .. ",class:^Emulator$" }, {})
+					vim.system({ "hyprctl", "dispatch", "movetoworkspacesilent", ws_id .. ",class:^qemu-system.*$" }, {})
+				end
+			end
+		end)
+	end
+
+	if attempt < 8 then
+		vim.defer_fn(function()
+			focus_window_on_active_workspace(attempt + 1)
+		end, 500)
+	end
+end
+
 ---Start an AVD in background (quick boot, like VSCode)
 ---@param avd_name string
 ---@param callback? function(success: boolean, msg: string)
@@ -75,6 +146,9 @@ function M.start_emulator(avd_name, callback)
 			return
 		end
 	end
+
+	-- Align initial window coordinates to current active monitor/workspace
+	sync_emulator_window_position(avd_name)
 
 	-- Clean launch with no background snapshot overhead (maximum smoothness like Cold Boot)
 	local cmd = {
@@ -115,6 +189,9 @@ function M.start_emulator(avd_name, callback)
 		return
 	end
 
+	-- Move spawned emulator window to active workspace if on Hyprland/WM
+	focus_window_on_active_workspace(1)
+
 	-- Auto-detect when emulator is booted, then callback
 	wait_for_device(adb_bin, function()
 		if callback then callback(true, "Emulator booted") end
@@ -133,6 +210,9 @@ function M.cold_boot(avd_name, callback)
 	end
 
 	vim.notify("❄ Cold Boot: " .. avd_name .. " (wiping snapshot)", vim.log.levels.INFO, { title = "Mobile Simulator" })
+
+	-- Align initial window coordinates to current active monitor/workspace
+	sync_emulator_window_position(avd_name)
 
 	local cmd = {
 		emu_bin,
@@ -161,6 +241,9 @@ function M.cold_boot(avd_name, callback)
 		if callback then callback(false, "Failed to launch") end
 		return
 	end
+
+	-- Move spawned emulator window to active workspace if on Hyprland/WM
+	focus_window_on_active_workspace(1)
 
 	wait_for_device(adb_bin, function()
 		if callback then callback(true, "Cold boot complete") end
