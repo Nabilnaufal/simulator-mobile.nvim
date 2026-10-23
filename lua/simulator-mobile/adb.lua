@@ -1,6 +1,31 @@
 local sdk = require("simulator-mobile.sdk")
 
 local M = {}
+local mirror_jobs = {}
+
+local function get_scrcpy_bin()
+	local in_path = vim.fn.exepath("scrcpy")
+	if in_path ~= "" then
+		return in_path
+	end
+
+	local candidates = {
+		vim.fn.expand("~/.local/opt/scrcpy-5.0.1/scrcpy-linux-x86_64-v5.0.1/scrcpy"),
+		vim.fn.expand("~/.local/opt/scrcpy-5.0.1/scrcpy"),
+		vim.fn.expand("~/.local/opt/scrcpy/scrcpy"),
+		vim.fn.expand("~/.local/bin/scrcpy"),
+		"/usr/local/bin/scrcpy",
+		"/usr/bin/scrcpy",
+	}
+
+	for _, path in ipairs(candidates) do
+		if vim.fn.executable(path) == 1 then
+			return path
+		end
+	end
+
+	return ""
+end
 
 -- Internal: poll until emulator is fully booted, then callback silently
 local function poll_boot_complete(adb_bin, serial, on_ready, attempt)
@@ -134,6 +159,39 @@ local function focus_window_on_active_workspace(attempt)
 			focus_window_on_active_workspace(attempt + 1)
 		end, 500)
 	end
+end
+
+-- Make a newly opened scrcpy window floating on Hyprland.
+local function float_scrcpy_window(title, attempt)
+	attempt = attempt or 1
+	if attempt > 20 or vim.fn.executable("hyprctl") ~= 1 then
+		return
+	end
+
+	vim.system({ "hyprctl", "clients", "-j" }, { text = true }, function(obj)
+		if obj.code == 0 and obj.stdout then
+			local ok, clients = pcall(vim.json.decode, obj.stdout)
+			if ok and type(clients) == "table" then
+				for _, client in ipairs(clients) do
+					if client.title == title then
+						if not client.floating and client.address then
+							vim.system({
+								"hyprctl",
+								"dispatch",
+								"togglefloating",
+								"address:" .. client.address,
+							}, {})
+						end
+						return
+					end
+				end
+			end
+		end
+
+		vim.defer_fn(function()
+			float_scrcpy_window(title, attempt + 1)
+		end, 250)
+	end)
 end
 
 ---Start an AVD in background (quick boot, like VSCode)
@@ -294,6 +352,102 @@ function M.stop_emulator(serial, callback)
 			if callback then callback() end
 		end)
 	end)
+end
+
+---Mirror a physical Android device using scrcpy.
+---@param serial string
+---@param display_name? string
+function M.mirror_device(serial, display_name)
+	if not serial or serial == "" then
+		vim.notify("No Android device selected", vim.log.levels.WARN, { title = "Mobile Simulator" })
+		return
+	end
+
+	local scrcpy = get_scrcpy_bin()
+	if scrcpy == "" then
+		vim.notify("scrcpy is required to mirror Android devices (install scrcpy first)", vim.log.levels.ERROR, {
+			title = "Mobile Simulator",
+		})
+		return
+	end
+
+	local running_job = mirror_jobs[serial]
+	if running_job and vim.fn.jobwait({ running_job }, 0)[1] == -1 then
+		vim.notify("Mirroring is already running for " .. (display_name or serial), vim.log.levels.INFO, {
+			title = "Mobile Simulator",
+		})
+		return
+	end
+
+	local job_id
+	local title = display_name and ("Android - " .. display_name .. " [" .. serial .. "]")
+		or ("Android - " .. serial)
+	local stderr_lines = {}
+	local scrcpy_args = {
+		scrcpy,
+		"-s",
+		serial,
+		"--window-title",
+		title,
+		"--window-width",
+		"360",
+	}
+	-- Do not force a height or stretched rendering. scrcpy computes the matching
+	-- height and keeps the device aspect ratio locked while resizing.
+
+	job_id = vim.fn.jobstart(scrcpy_args, {
+		detach = true,
+		on_stderr = function(_, data)
+			if data then
+				for _, line in ipairs(data) do
+					if line ~= "" then
+						table.insert(stderr_lines, line)
+					end
+				end
+			end
+		end,
+		on_exit = function(_, code)
+			if mirror_jobs[serial] == job_id then
+				mirror_jobs[serial] = nil
+			end
+
+			if code ~= 0 then
+				local reason = #stderr_lines > 0 and table.concat(stderr_lines, " ") or ("exit code " .. code)
+				vim.schedule(function()
+					vim.notify("scrcpy gagal: " .. reason, vim.log.levels.ERROR, { title = "Mobile Simulator" })
+				end)
+			end
+		end,
+	})
+
+	if job_id <= 0 then
+		vim.notify("Failed to start scrcpy", vim.log.levels.ERROR, { title = "Mobile Simulator" })
+		return
+	end
+
+	mirror_jobs[serial] = job_id
+	float_scrcpy_window(title)
+
+	-- jobstart() can succeed even when scrcpy exits immediately. Confirm it stays alive.
+	vim.defer_fn(function()
+		if mirror_jobs[serial] ~= job_id then
+			return
+		end
+
+		if vim.fn.jobwait({ job_id }, 0)[1] == -1 then
+			vim.notify("Mirroring " .. (display_name or serial), vim.log.levels.INFO, { title = "Mobile Simulator" })
+		end
+	end, 1000)
+end
+
+---Stop scrcpy mirroring for a physical Android device.
+---@param serial string
+function M.stop_mirroring(serial)
+	local job_id = serial and mirror_jobs[serial]
+	if job_id then
+		vim.fn.jobstop(job_id)
+		mirror_jobs[serial] = nil
+	end
 end
 
 ---Send Key event to running emulator (Home=3, Back=4, AppSwitch=187, VolUp=24, VolDown=25, Power=26)

@@ -66,6 +66,57 @@ function M.list_avds()
 	return avds
 end
 
+---List physical Android devices connected through ADB.
+---@return table[]
+function M.list_connected_devices()
+	local adb = M.get_adb_bin()
+	local obj = vim.system({ adb, "devices", "-l" }, { text = true }):wait()
+	if obj.code ~= 0 or not obj.stdout then
+		return {}
+	end
+
+	local devices = {}
+	for line in obj.stdout:gmatch("[^\r\n]+") do
+		local serial, status, details = line:match("^(%S+)%s+(%S+)(.*)$")
+		if serial and status and not serial:match("^emulator%-%d+$") then
+			local model = details:match("model:(%S+)")
+			if model then
+				model = model:gsub("_", " ")
+			end
+
+			table.insert(devices, {
+				kind = "device",
+				serial = serial,
+				name = model or serial,
+				model = model,
+				status = status,
+			})
+		end
+	end
+
+	return devices
+end
+
+---Return AVDs and physical Android devices as one UI-ready target list.
+---@return table[]
+function M.list_targets()
+	local targets = {}
+
+	for _, avd_name in ipairs(M.list_avds()) do
+		table.insert(targets, {
+			kind = "avd",
+			name = avd_name,
+			status = "offline",
+		})
+	end
+
+	for _, device in ipairs(M.list_connected_devices()) do
+		table.insert(targets, device)
+	end
+
+	return targets
+end
+
 ---List running emulator instances
 ---@return table<string, { serial: string, state: string, avd_name: string }>
 function M.get_running_emulators()

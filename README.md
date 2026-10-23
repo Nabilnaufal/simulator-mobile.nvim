@@ -31,6 +31,8 @@ Optimized specifically for Linux environments using host GPU acceleration and cl
 ## Features
 
 - **Automatic AVD Detection**: Automatically scans and lists all configured Android Virtual Devices on your system.
+- **Physical Device Detection**: Lists Android phones connected through USB/ADB alongside your AVDs.
+- **Device Mirroring**: Press `Enter` on a connected phone to open its screen in a `scrcpy` window.
 - **Lag-Free Clean Launch**: Runs emulators using KVM hardware acceleration & host GPU without snapshot I/O overhead.
 - **Asynchronous Status Detection**: Non-blocking real-time device boot tracking via `sys.boot_completed`.
 - **Minimalist & Aesthetic UI**: Floating window canvas with custom syntax highlights and Nerd Font icons.
@@ -75,6 +77,7 @@ Required binary paths:
 - **`emulator`** (`~/Android/Sdk/emulator/emulator`)
 - **`platform-tools` / `adb`** (`~/Android/Sdk/platform-tools/adb`)
 - **`cmdline-tools`** (for `sdkmanager` & `avdmanager`)
+- **`scrcpy`** (required for mirroring a physical Android device)
 
 ### 2. Android System Image & AVD Setup
 Ensure you have created at least one Android Virtual Device (AVD).
@@ -173,9 +176,11 @@ Or using the alias:
 
 | Keybinding | Action |
 | --- | --- |
-| `j` / `k` | Navigate selection in device list |
+| `j` / `k` or `↓` / `↑` | Navigate selection in device list |
 | `Enter` / `s` | Start Emulator (Smooth clean boot) |
+| `Enter` / `s` on a USB device | Open device screen using `scrcpy` |
 | `x` | Stop active Emulator instance |
+| `x` on a USB device | Close its `scrcpy` mirror window |
 | `r` | Refresh device status |
 | `q` / `<Esc>` | Close UI window |
 

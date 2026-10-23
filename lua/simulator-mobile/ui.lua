@@ -8,7 +8,7 @@ local buf_id = nil
 local ns_id = vim.api.nvim_create_namespace("mobile_simulator_ui")
 
 local state = {
-	avds = {},
+	targets = {},
 	running = {},
 	selected_index = 1,
 }
@@ -41,39 +41,40 @@ local function render()
 	table.insert(lines, "   DEVICES")
 	table.insert(highlights, { 0, 2, -1, "MobileSimSection" })
 
-	if #state.avds == 0 then
-		table.insert(lines, "     󰅖 No AVDs found in ~/Android/Sdk")
+	if #state.targets == 0 then
+		table.insert(lines, "     󰅖 No AVDs or Android devices found")
 		table.insert(highlights, { 1, 5, -1, "MobileSimStopped" })
 	else
-		for idx, avd_name in ipairs(state.avds) do
+		for idx, target in ipairs(state.targets) do
 			local is_selected = (idx == state.selected_index)
 			local cursor = is_selected and " ❯ " or "   "
+			local label = target.name
+			local status = target.status
 
-			local is_running = false
-			local serial_name = ""
-			for serial, info in pairs(state.running) do
-				if info.avd_name == avd_name or (info.avd_name == "" and idx == 1) then
-					is_running = true
-					serial_name = serial
-					break
+			if target.kind == "avd" then
+				status = "Offline"
+				for serial, info in pairs(state.running) do
+					if info.avd_name == target.name then
+						status = serial
+						break
+					end
 				end
+			else
+				status = target.status == "device" and "USB" or target.status
 			end
 
-			local line = ""
+			local status_is_active = target.kind == "avd" and status ~= "Offline" or target.status == "device"
+			local line = string.format("%s%s  %s", cursor, label, status_is_active and ("● " .. status) or ("○ " .. status))
 			local line_idx = #lines
-			if is_running then
-				line = string.format("%s%s  ● %s", cursor, avd_name, serial_name)
-				table.insert(lines, line)
-				table.insert(highlights, { line_idx, 0, -1, is_selected and "MobileSimSelected" or "Normal" })
-				table.insert(highlights, { line_idx, #cursor, #cursor + #avd_name, "MobileSimDevice" })
-				table.insert(highlights, { line_idx, #line - #serial_name - 4, -1, "MobileSimRunning" })
-			else
-				line = string.format("%s%s  ○ Offline", cursor, avd_name)
-				table.insert(lines, line)
-				table.insert(highlights, { line_idx, 0, -1, is_selected and "MobileSimSelected" or "Normal" })
-				table.insert(highlights, { line_idx, #cursor, #cursor + #avd_name, "MobileSimDevice" })
-				table.insert(highlights, { line_idx, #line - 9, -1, "MobileSimStopped" })
-			end
+			table.insert(lines, line)
+			table.insert(highlights, { line_idx, 0, -1, is_selected and "MobileSimSelected" or "Normal" })
+			table.insert(highlights, { line_idx, #cursor, #cursor + #label, "MobileSimDevice" })
+			table.insert(highlights, {
+				line_idx,
+				#line - #status - 2,
+				-1,
+				status_is_active and "MobileSimRunning" or "MobileSimStopped",
+			})
 		end
 	end
 
@@ -85,8 +86,8 @@ local function render()
 	table.insert(highlights, { #lines - 1, 2, -1, "MobileSimSection" })
 
 	local controls = {
-		{ key = "Enter / s", desc = "Start Emulator" },
-		{ key = "x        ", desc = "Stop Emulator" },
+		{ key = "Enter / s", desc = "Start / Mirror" },
+		{ key = "x        ", desc = "Stop / Close Mirror" },
 		{ key = "r        ", desc = "Refresh Devices" },
 	}
 
@@ -112,20 +113,19 @@ local function render()
 end
 
 local function refresh_data()
-	state.avds = sdk.list_avds()
+	state.targets = sdk.list_targets()
 	state.running = sdk.get_running_emulators()
-	if state.selected_index > #state.avds then
-		state.selected_index = math.max(1, #state.avds)
+	if state.selected_index > #state.targets then
+		state.selected_index = math.max(1, #state.targets)
 	end
 	render()
 end
 
-local function get_selected_avd()
-	return state.avds[state.selected_index]
+local function get_selected_target()
+	return state.targets[state.selected_index]
 end
 
-local function get_active_serial()
-	local selected_avd = get_selected_avd()
+local function get_active_emulator_serial(selected_avd)
 	for serial, info in pairs(state.running) do
 		if info.avd_name == selected_avd or info.avd_name == "" then
 			return serial
@@ -170,45 +170,75 @@ function M.toggle()
 	keymap("n", "<Esc>", M.toggle)
 
 	keymap("n", "j", function()
-		if #state.avds > 0 then
-			state.selected_index = (state.selected_index % #state.avds) + 1
+		if #state.targets > 0 then
+			state.selected_index = (state.selected_index % #state.targets) + 1
+			render()
+		end
+	end)
+
+	keymap("n", "<Down>", function()
+		if #state.targets > 0 then
+			state.selected_index = (state.selected_index % #state.targets) + 1
 			render()
 		end
 	end)
 
 	keymap("n", "k", function()
-		if #state.avds > 0 then
+		if #state.targets > 0 then
 			state.selected_index = state.selected_index - 1
 			if state.selected_index < 1 then
-				state.selected_index = #state.avds
+				state.selected_index = #state.targets
+			end
+			render()
+		end
+	end)
+
+	keymap("n", "<Up>", function()
+		if #state.targets > 0 then
+			state.selected_index = state.selected_index - 1
+			if state.selected_index < 1 then
+				state.selected_index = #state.targets
 			end
 			render()
 		end
 	end)
 
 	keymap("n", "<CR>", function()
-		local avd = get_selected_avd()
-		if avd then
-			adb.start_emulator(avd, function()
+		local target = get_selected_target()
+		if target and target.kind == "avd" then
+			adb.start_emulator(target.name, function()
 				vim.schedule(refresh_data)
 			end)
+		elseif target and target.status == "device" then
+			adb.mirror_device(target.serial, target.name)
+		elseif target then
+			vim.notify("Android device is " .. target.status, vim.log.levels.WARN, { title = "Mobile Simulator" })
 		end
 	end)
 
 	keymap("n", "s", function()
-		local avd = get_selected_avd()
-		if avd then
-			adb.start_emulator(avd, function()
+		local target = get_selected_target()
+		if target and target.kind == "avd" then
+			adb.start_emulator(target.name, function()
 				vim.schedule(refresh_data)
 			end)
+		elseif target and target.status == "device" then
+			adb.mirror_device(target.serial, target.name)
+		elseif target then
+			vim.notify("Android device is " .. target.status, vim.log.levels.WARN, { title = "Mobile Simulator" })
 		end
 	end)
 
 	keymap("n", "x", function()
-		local serial = get_active_serial()
-		adb.stop_emulator(serial, function()
-			vim.defer_fn(refresh_data, 2000)
-		end)
+		local target = get_selected_target()
+		if target and target.kind == "device" then
+			adb.stop_mirroring(target.serial)
+		elseif target then
+			local serial = get_active_emulator_serial(target.name)
+			adb.stop_emulator(serial, function()
+				vim.defer_fn(refresh_data, 2000)
+			end)
+		end
 	end)
 
 	keymap("n", "r", refresh_data)
